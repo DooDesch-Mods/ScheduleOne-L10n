@@ -94,6 +94,59 @@ namespace DooDesch.Localization
         /// <summary>Translate + string.Format for lines with runtime values, e.g. T("Pay ${0}", fee).</summary>
         internal static string T(string en, params object[] args) => string.Format(T(en), args);
 
+        /// <summary>
+        /// Marks text this mod hands to another mod's API (a gamemode name, a key hint, a pack label) for the key list
+        /// and returns it unchanged. The receiving API translates it when it shows it, from this mod's tables
+        /// (see <see cref="TFor(System.Reflection.Assembly, string)"/>), so a language switch reaches it too.
+        /// </summary>
+        internal static string N(string en) => en;
+
+        /// <summary>
+        /// Translate text another mod handed to this one, from THAT mod's tables: its embedded Localization/&lt;code&gt;.json,
+        /// a translation pack in Mods/Localization/&lt;its name&gt;/ and the player's file in
+        /// UserData/DooDesch/Localization/&lt;its name&gt;/. A missing line falls back to this mod's own table, then to English.
+        /// An API remembers the owner when the text is registered (the consumer's type's Assembly, or
+        /// Assembly.GetCallingAssembly() inside the public method) and calls this when the text is shown.
+        /// </summary>
+        internal static string TFor(System.Reflection.Assembly owner, string en)
+        {
+            if (en == null) return null;
+            if (owner == null || owner == typeof(L10n).Assembly) return T(en);
+            string lang = Language;
+            if (_foreignLang != lang)
+            {
+                _foreign.Clear();
+                _foreignLang = lang;
+            }
+            string id = owner.FullName;
+            if (!_foreign.TryGetValue(id, out var table))
+                _foreign[id] = table = BuildForeignTable(owner, lang);
+            return table.TryGetValue(en, out string s) ? s : T(en);
+        }
+
+        /// <summary><see cref="TFor(System.Reflection.Assembly, string)"/> + string.Format for lines with runtime values.</summary>
+        internal static string TFor(System.Reflection.Assembly owner, string en, params object[] args) => string.Format(TFor(owner, en), args);
+
+        private static readonly Dictionary<string, Dictionary<string, string>> _foreign = new Dictionary<string, Dictionary<string, string>>();
+        private static string _foreignLang;
+
+        // Same sources and order as this mod's own table, read for another assembly.
+        private static Dictionary<string, string> BuildForeignTable(System.Reflection.Assembly owner, string lang)
+        {
+            var table = new Dictionary<string, string>();
+            string name = owner.GetName().Name;
+            if (ReadEmbedded(owner, name).TryGetValue(lang, out var shipped))
+                foreach (var kv in shipped) table[kv.Key] = kv.Value;
+            try
+            {
+                Overlay(table, Path.Combine(PackDir(name), lang + ".json"));
+                Overlay(table, Path.Combine(UserDir(name), lang + ".json"));
+            }
+            catch (Exception e) { MelonLogger.Warning("[L10n] " + ModName + ": user translations of " + name + " failed: " + e.Message); }
+            MelonLogger.Msg("[L10n] " + ModName + ": " + table.Count + " line(s) in " + lang + " for text from " + name);
+            return table;
+        }
+
         // At most once a second, and only on the main thread: PlayerPrefs and MelonPreferences are not
         // thread-safe, so other threads keep the language resolved last.
         private static void CheckLanguage()
@@ -140,14 +193,19 @@ namespace DooDesch.Localization
         private static Dictionary<string, Dictionary<string, string>> Embedded()
         {
             if (_embedded != null) return _embedded;
-            _embedded = new Dictionary<string, Dictionary<string, string>>();
-            var asm = typeof(L10n).Assembly;
+            return _embedded = ReadEmbedded(typeof(L10n).Assembly, ModName);
+        }
+
+        // Every "<anything>.l10n.<code>.json" resource of one assembly, by language code.
+        private static Dictionary<string, Dictionary<string, string>> ReadEmbedded(System.Reflection.Assembly asm, string label)
+        {
+            var found = new Dictionary<string, Dictionary<string, string>>();
             string[] names;
             try { names = asm.GetManifestResourceNames(); }
             catch (Exception e)
             {
-                MelonLogger.Warning("[L10n] " + ModName + ": could not list embedded translations: " + e.Message);
-                return _embedded;
+                MelonLogger.Warning("[L10n] " + label + ": could not list embedded translations: " + e.Message);
+                return found;
             }
             foreach (string name in names)
             {
@@ -164,22 +222,22 @@ namespace DooDesch.Localization
                         var entries = ParseJsonObject(r.ReadToEnd());
                         if (entries == null)
                         {
-                            MelonLogger.Warning("[L10n] " + ModName + ": ignoring invalid embedded translation " + name);
+                            MelonLogger.Warning("[L10n] " + label + ": ignoring invalid embedded translation " + name);
                             continue;
                         }
                         entries.Remove("_readme");
                         string lang = Normalize(code);
-                        if (_embedded.TryGetValue(lang, out var existing))
+                        if (found.TryGetValue(lang, out var existing))
                             foreach (var kv in entries) existing[kv.Key] = kv.Value;
                         else
-                            _embedded[lang] = entries;
+                            found[lang] = entries;
                     }
                 }
-                catch (Exception e) { MelonLogger.Warning("[L10n] " + ModName + ": embedded translation " + name + " failed: " + e.Message); }
+                catch (Exception e) { MelonLogger.Warning("[L10n] " + label + ": embedded translation " + name + " failed: " + e.Message); }
             }
-            if (_embedded.Count > 0)
-                MelonLogger.Msg("[L10n] " + ModName + ": shipped languages " + string.Join(", ", new List<string>(_embedded.Keys).ToArray()));
-            return _embedded;
+            if (found.Count > 0)
+                MelonLogger.Msg("[L10n] " + label + ": shipped languages " + string.Join(", ", new List<string>(found.Keys).ToArray()));
+            return found;
         }
 
         private static void Overlay(Dictionary<string, string> table, string file)
@@ -195,11 +253,11 @@ namespace DooDesch.Localization
         private static string ModName => typeof(L10n).Assembly.GetName().Name;
 
         // Translation-mod packs install here (a code-less package shipping Mods/Localization/...).
-        private static string PackDir() => Path.Combine(
-            MelonEnvironment.ModsDirectory, "Localization", ModName);
+        private static string PackDir(string name = null) => Path.Combine(
+            MelonEnvironment.ModsDirectory, "Localization", name ?? ModName);
 
-        private static string UserDir() => Path.Combine(
-            MelonEnvironment.UserDataDirectory, "DooDesch", "Localization", ModName);
+        private static string UserDir(string name = null) => Path.Combine(
+            MelonEnvironment.UserDataDirectory, "DooDesch", "Localization", name ?? ModName);
 
         // One _template.<code>.json per language the mod ships (plus "en", whose values are the
         // keys themselves - every key is the English source, so a fresh copy is a valid file
