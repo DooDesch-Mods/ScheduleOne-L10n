@@ -6,9 +6,10 @@
 > tables, player-editable JSON translation files, and automatic language detection.
 > No DLL, no dependency, works on both the IL2CPP and Mono backends.
 
-Schedule I itself has no language setting (it ships no localization system at all),
-so this fills the gap for mods: English by default, the OS language when a translation
-exists, and a single shared setting to force a language across every mod that uses it.
+Schedule I translates only its own texts. This does the same for mods: it follows the
+game's language setting (game 0.4.8 and later; older versions use the OS language),
+falls back to English, and has one shared setting to force a language across every mod
+that uses it.
 
 ## For players: translate a mod 🌍
 
@@ -25,7 +26,7 @@ like - without touching the mod itself:
 
 Your file wins over the mod's built-in translations, a few lines are enough (everything
 else keeps its built-in text), and a file alone adds a whole new language. To force a
-language regardless of your OS, set `Language` under `[DooDesch]` in
+language regardless of the game's setting, set `Language` under `[DooDesch]` in
 `UserData/MelonPreferences.cfg` (`auto`, `en`, `de`, `fr`, ...).
 
 Made a full translation? You can publish it as its own **translation mod** on
@@ -49,10 +50,22 @@ ScheduleOne-L10n is a single-file library - copy [`L10n.cs`](L10n.cs) into your 
    choice.Text = L10n.T("Pay ${0}", fee);   // string.Format placeholders work
    ```
 
-2. **Ship translations** (optional - without any table your mod just stays English):
+2. **Ship translations** (optional - without any table your mod just stays English).
+   One JSON file per language, embedded in your DLL under a name ending in
+   `.l10n.<code>.json`, is picked up without any code:
+
+   ```xml
+   <EmbeddedResource Include="Localization\*.json" LogicalName="$(AssemblyName).l10n.%(Filename).json" />
+   ```
+
+   ```json
+   { "Ask the motel manager about the RV": "Frag die Motel-Managerin nach dem Wohnmobil",
+     "Pay ${0}": "{0} $ zahlen" }
+   ```
+
+   Or register a table in code, in `OnInitializeMelon`:
 
    ```csharp
-   // in OnInitializeMelon
    L10n.Register("de", new Dictionary<string, string>
    {
        ["Ask the motel manager about the RV"] = "Frag die Motel-Managerin nach dem Wohnmobil",
@@ -71,15 +84,18 @@ Details, design notes and the adoption checklist are in the
 ## How the language is picked
 
 1. `Language` under `[DooDesch]` in `MelonPreferences.cfg`, unless it is `auto`.
-2. Otherwise the OS language (`Application.systemLanguage`), mapped to a two-letter
-   code - `de`, `fr`, `es`, `it`, `pt`, `pl`, `ru`, `tr`, `ja`, `ko`, `zh`.
-3. Everything else: `en`.
+2. Otherwise the game's language (Settings > Language, game 0.4.8 and later), cut to two
+   letters: `en`, `de`, `fr`, `es`, `it`, `ja`, `pt` (pt-BR), `zh` (zh-Hans).
+3. Older game versions, or a player who never picked a language: the OS language
+   (`Application.systemLanguage`), mapped to a two-letter code.
+4. Everything else: `en`.
 
-The language is resolved once per session; changing it needs a game restart.
+A language switch in the game's settings reaches every text looked up afterwards. UI
+that is already on screen can rebuild on `L10n.Changed`.
 
-For the resolved language, translations merge per entry from three sources, later wins:
-built-in tables < installed translation mods (`Mods/Localization/...`) < the player's
-own file (`UserData/DooDesch/Localization/...`).
+For the resolved language, translations merge per entry from four sources, later wins:
+embedded JSON < tables registered in code < installed translation mods
+(`Mods/Localization/...`) < the player's own file (`UserData/DooDesch/Localization/...`).
 
 ## Mods using it
 
